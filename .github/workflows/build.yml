@@ -11,7 +11,7 @@ on:
 jobs:
   build:
     name: Typecheck + bundle
-    runs-on: windows-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -23,7 +23,7 @@ jobs:
       - name: Cache Electron binary
         uses: actions/cache@v4
         with:
-          path: ~/AppData/Local/electron/Cache
+          path: ~/Library/Caches/electron
           key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
@@ -42,8 +42,8 @@ jobs:
           retention-days: 14
 
   package:
-    name: Windows installer
-    runs-on: windows-latest
+    name: macOS app (Apple Silicon)
+    runs-on: macos-latest
     needs: build
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     steps:
@@ -57,21 +57,41 @@ jobs:
       - name: Cache Electron binary
         uses: actions/cache@v4
         with:
-          path: ~/AppData/Local/electron/Cache
+          path: ~/Library/Caches/electron
           key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Package NSIS + portable installers
-        run: npm run dist:win
+      - name: Build app
+        run: npm run build
 
-      - name: Upload installers
+      - name: Package .app (arm64, unsigned)
+        run: |
+          rm -rf release/mac-arm64
+          npx electron-builder --mac dir --arm64 -c.mac.identity=null
+
+      - name: Ad-hoc codesign
+        run: |
+          RCODESIGN_VERSION=0.29.0
+          TOOLS="$RUNNER_TEMP/mame-build-tools"
+          RCODESIGN="$TOOLS/apple-codesign-$RCODESIGN_VERSION-aarch64-apple-darwin/rcodesign"
+          mkdir -p "$TOOLS"
+          curl -fsSL -o "$TOOLS/rcodesign.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCODESIGN_VERSION/apple-codesign-$RCODESIGN_VERSION-aarch64-apple-darwin.tar.gz"
+          tar -xzf "$TOOLS/rcodesign.tar.gz" -C "$TOOLS"
+          "$RCODESIGN" sign "release/mac-arm64/Mame Inventory.app"
+
+      - name: Zip app (keeps symlinks)
+        run: |
+          (cd release/mac-arm64 && zip -r -y -9 -q ../../mame-mac.zip "Mame Inventory.app")
+          ls -l mame-mac.zip
+
+      - name: Upload macOS app
         uses: actions/upload-artifact@v4
         with:
-          name: mame-inventory-installer
-          path: |
-            tmp-release/*.exe
+          name: mame-mac-app
+          path: mame-mac.zip
           retention-days: 30
 
   release:
@@ -84,9 +104,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: mame-inventory-installer
-          path: installers
+          name: mame-mac-app
+          path: app
 
       - uses: softprops/action-gh-release@v2
         with:
-          files: installers/*.exe
+          files: app/mame-mac.zip
